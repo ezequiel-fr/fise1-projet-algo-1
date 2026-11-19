@@ -21,11 +21,12 @@ typedef struct Position { int x, y; } Position;
 // Functions
 static void directionprinter(direction d);
 static bool is_valid_direction(direction d, bool north, bool east, bool south, bool west);
+static bool is_ghost(char cell);
 
 int random_choice_weighted(int *weights, int size);
 int apply_weight(int map_value);
 
-bool backtrack(Position pos, Position obj, char **map, int xsize, int ysize);
+bool backtrack(Position pos, Position obj, char **map, int xsize, int ysize, int level);
 
 // Matrix utils
 int **create_matrix(int rows, int cols);
@@ -41,8 +42,8 @@ Position *path = NULL;
 
 unsigned int path_len = 0;
 
-const int dx[4] = { 0, 0, 1, -1 };
-const int dy[4] = { 1, -1, 0, 0 };
+const int dx[4] = {  0, 1, 0, -1 };
+const int dy[4] = { -1, 0, 1,  0 };
 
 // change the pacman function below to build your own player
 // your new pacman function can use as many additional functions/procedures as needed; put the code of these functions/procedures *AFTER* the pacman function
@@ -104,43 +105,133 @@ direction pacman(
 		printf("\n");
 	}
 
+	// Check if there is a ghost in the adjacent cells
+	bool ghost_present = false;
+
+	if (north && is_ghost(map[y - 1][x])) ghost_present = true;
+	else if (east && is_ghost(map[y][x + 1])) ghost_present = true;
+	else if (south && is_ghost(map[y + 1][x])) ghost_present = true;
+	else if (west && is_ghost(map[y][x - 1])) ghost_present = true;
+
+	// If there's a ghost in the adjacent cells, pacman will go in the opposite direction
+	// of the last move, ignoring the other possible directions.
+	if (ghost_present)
+	{
+		if (lastdirection == NORTH && south) d = SOUTH;
+		else if (lastdirection == EAST && west) d = WEST;
+		else if (lastdirection == SOUTH && north) d = NORTH;
+		else if (lastdirection == WEST && east) d = EAST;
+		// If the opposite direction is not valid, choose a random valid direction
+		else do
+		{
+			d = rand() % 4; // direction = enum compass that C maps NORTH to 0, EAST to 1,...
+			if (is_valid_direction(d, north, east, south, west)) ok = true;
+		} while (!ok);
+
+		return d; // return the chosen direction immediately
+	}
+
 	// guess a direction among the allowed four, until a valid choice is made
 	do
 	{
 		d = rand() % 4; // direction = enum compass that C maps NORTH to 0, EAST to 1,...
 
-		if (north && lastdirection == NORTH && d == SOUTH)
+		// 1st addition: avoid going back in the opposite direction of the last move
+
+		// 2nd addition: the presence of a ghost or a wall in the opposite direction of the
+		// last move is not enough to avoid going back, because the ghost may have moved away
+
+		bool is_opposite = false;
+
+		if (north && lastdirection == NORTH && d == SOUTH) is_opposite = true;
+		else if (east && lastdirection == EAST && d == WEST) is_opposite = true;
+		else if (south && lastdirection == SOUTH && d == NORTH) is_opposite = true;
+		else if (west && lastdirection == WEST && d == EAST) is_opposite = true;
+
+		if (ghost_present && !is_opposite)
 		{
-			d = NORTH;
+			// force pacman to go in the opposite direction of the last move
+			d = (lastdirection + 2) % 4;
 			ok = true;
 		}
-		else if (east && lastdirection == EAST && d == WEST)
+		else if (is_opposite)
 		{
-			d = EAST;
-			ok = true;
-		}
-		else if (south && lastdirection == SOUTH && d == NORTH)
-		{
-			d = SOUTH;
-			ok = true;
-		}
-		else if (west && lastdirection == WEST && d == EAST)
-		{
-			d = WEST;
+			// force pacman to go in the same direction as the last move
+			d = lastdirection;
 			ok = true;
 		}
 
 		if (is_valid_direction(d, north, east, south, west)) ok = true;
 	} while (!ok);
 
-	// Backtracking method
+	// Backtracking method to find the path to the nearest energizer or dot
 	visited = (bool **)create_matrix(ysize, xsize);
 	path = (Position *)malloc(xsize * ysize * sizeof(Position));
 
-	// Backtrack
-	// ...
+	// Try to find the nearest object in the region around the player,
+	// in a snail pattern, starting from the player's position and expanding outwards
+	int i = 0;
+	bool object_found = false;
 
-	// backtrack((Position){ x, y }, obj, map, xsize, ysize);
+	direction dir = NORTH;
+	Position obj_pos = { x, y };
+
+	while (!object_found && i < xsize * ysize)
+	{
+		// Move arround the player in a snail pattern, checking each position for an object
+		switch (dir)
+		{
+			case NORTH:
+				if (obj_pos.x == 0) dir += 1;
+				else obj_pos.x -= 1;
+			break;
+
+			case EAST:
+				if (obj_pos.y == ysize - 1) dir += 1;
+				else obj_pos.y += 1;
+			break;
+
+			case SOUTH:
+				if (obj_pos.x == xsize - 1) dir += 1;
+				else obj_pos.x += 1;
+			break;
+
+			case WEST:
+				if (obj_pos.y == 0) dir += 1;
+				else obj_pos.y -= 1;
+			break;
+
+			default: break; // Default guard
+		}
+
+		// Check if the current position contains an object (dot or energizer)
+		char cell = map[obj_pos.y][obj_pos.x];
+		if (cell == VIRGIN_PATH || cell == ENERGY) object_found = true;
+
+		// Increment i and wrap around the direction if it exceeds 3
+		i += 1;
+		dir %= 4;
+	}
+
+	// If an object was found, backtrack to find the path to it
+	if (object_found)
+	{
+		Position start_pos = { x, y };
+
+		if (backtrack(start_pos, obj_pos, map, xsize, ysize, 5))
+		{
+			// If a path was found, set the direction to the first step in the path
+			if (path_len > 1)
+			{
+				Position next_step = path[1];
+
+				if (next_step.x < x) d = WEST;
+				else if (next_step.x > x) d = EAST;
+				else if (next_step.y < y) d = NORTH;
+				else if (next_step.y > y) d = SOUTH;
+			}
+		}
+	}
 
 	// Free backtracking matrix
 	free_matrix((int **)(visited), ysize);
@@ -182,13 +273,23 @@ static void directionprinter(direction d)
 	}
 }
 
-inline bool is_valid_direction(direction d, bool north, bool east, bool south, bool west)
+static inline bool is_valid_direction(direction d, bool north, bool east, bool south, bool west)
 {
 	return false
 		|| (north && d == NORTH)
 		|| (east && d == EAST)
 		|| (south && d == SOUTH)
 		|| (west && d == WEST)
+	;
+}
+
+static inline bool is_ghost(char cell)
+{
+	return false
+		|| (cell == GHOST1)
+		|| (cell == GHOST2)
+		|| (cell == GHOST3)
+		|| (cell == GHOST4)
 	;
 }
 
@@ -238,8 +339,11 @@ int apply_weight(int map_value)
 	return 0;
 }
 
-bool backtrack(Position pos, Position obj, char **map, int xsize, int ysize)
+bool backtrack(Position pos, Position obj, char **map, int xsize, int ysize, int level)
 {
+	// Check if the level of backtracking has reached 0
+	if (level <= 0) return false; // (security case)
+
 	visited[pos.y][pos.x] = true;
 	path[path_len++] = pos;
 
@@ -251,29 +355,13 @@ bool backtrack(Position pos, Position obj, char **map, int xsize, int ysize)
 		int nx = pos.x + dx[i];
 		int ny = pos.y + dy[i];
 
-		bool north = false;
-		bool east  = false;
-		bool south = false;
-		bool west  = false;
+		// stay inside the map
+        if (nx < 0 || nx >= xsize || ny < 0 || ny >= ysize) continue;
+        // skip walls, the ghost door, and cells already on the current path
+        if (map[ny][nx] == WALL || map[ny][nx] == DOOR || visited[ny][nx]) continue;
 
-		// can pacman go north?
-		if (ny == 0 || (ny > 0 && map[ny - 1][nx] != WALL && map[ny - 1][nx] != DOOR))
-			north = true;
-		// can pacman go east?
-		if (nx == xsize - 1 || (nx < xsize - 1 && map[ny][nx + 1] != WALL && map[ny][nx + 1] != DOOR))
-			east = true;
-		// can pacman go south?
-		if (ny == ysize - 1 || (ny < ysize - 1 && map[ny + 1][nx] != WALL && map[ny + 1][nx] != DOOR))
-			south = true;
-		// can pacman go west?
-		if (nx == 0 || (nx > 0 && map[ny][nx - 1] != WALL && map[ny][nx - 1] != DOOR))
-			west = true;
-
-		if (is_valid_direction((direction)(i), north, east, south, west))
-		{
-			Position next = { nx, ny };
-			if (backtrack(next, obj, map, xsize, ysize)) return true;
-		}
+		if (backtrack((Position){ nx, ny }, obj, map, xsize, ysize, level - 1))
+			return true;
 	}
 
 	// Go back in the backtracking

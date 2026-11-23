@@ -14,9 +14,29 @@ const char *student_name = "Ezequiel FRIDEL ESCALONA";
 // put the prototypes of your additional functions/procedures below
 // Macros
 #define print_boolean(b) printf("%s", b ? "true" : "false")
+#define ui unsigned int
+
+/* Functions from the math standard library */
+#ifndef max
+#define max(a, b) ((a) > (b) ? (a) : (b))
+#endif
+
+#ifndef min
+#define min(a, b) ((a) < (b) ? (a) : (b))
+#endif
+
+#ifndef abs
+#define abs(a) ((a) < 0 ? -(a) : (a))
+#endif
 
 // Types and structures
 typedef struct Position { int x, y; } Position;
+
+// Constants (never modified, so can't be considered as variables)
+static inline const int DX[4] = {  0, 1, 0, -1 };
+static inline const int DY[4] = { -1, 0, 1,  0 };
+
+static inline const ui BACKTRACK_MAX_LEVEL = 10; // maximum number of backtracking levels
 
 // Functions
 static void directionprinter(direction d);
@@ -26,7 +46,10 @@ static bool is_ghost(char cell);
 int random_choice_weighted(int *weights, int size);
 int apply_weight(int map_value);
 
-bool backtrack(Position pos, Position obj, char **map, int xsize, int ysize, int level);
+bool backtrack(Position pos, Position obj, char **map, int xsize, int ysize, int level,
+	           bool **visited, Position *path, ui *path_len);
+
+static Position manhattan_dist(Position a, Position b, int xsize, int ysize);
 
 // Matrix utils
 int **create_matrix(int rows, int cols);
@@ -35,15 +58,6 @@ void free_matrix(int **matrix, int rows);
 // Print utils
 void print_int_arr(int *arr, int size);
 void print_matrix(int **matrix, int rows, int cols);
-
-// Backtracking variables
-bool **visited = NULL;
-Position *path = NULL;
-
-unsigned int path_len = 0;
-
-const int dx[4] = {  0, 1, 0, -1 };
-const int dy[4] = { -1, 0, 1,  0 };
 
 // change the pacman function below to build your own player
 // your new pacman function can use as many additional functions/procedures as needed; put the code of these functions/procedures *AFTER* the pacman function
@@ -66,6 +80,12 @@ direction pacman(
 	bool west = false;	// indicate whether pacman can go west; no by default
 
 	bool ok = false;	// turn true when a valid direction is randomly chosen
+
+	// Backtracking variables
+	bool **visited = NULL;
+	Position path[BACKTRACK_MAX_LEVEL];
+
+	ui path_len = 0;
 
 	// can pacman go north?
 	if (y == 0 || (y > 0 && map[y - 1][x] != WALL && map[y - 1][x] != DOOR))
@@ -115,7 +135,7 @@ direction pacman(
 
 	// If there's a ghost in the adjacent cells, pacman will go in the opposite direction
 	// of the last move, ignoring the other possible directions.
-	if (ghost_present)
+	if (ghost_present && !energy)
 	{
 		if (lastdirection == NORTH && south) d = SOUTH;
 		else if (lastdirection == EAST && west) d = WEST;
@@ -164,9 +184,61 @@ direction pacman(
 		if (is_valid_direction(d, north, east, south, west)) ok = true;
 	} while (!ok);
 
+	// Check that there's no ghost in a radius of n cells around pacman, and if
+	// there is, try to escape it by going in the opposite direction of the
+	// last move, if possible (if not, try to find an energizer).
+	static const ui RADIUS_CONSIDERED = 4;
+
+	Position neighbors_top_left = {
+		.x = max(0, x - RADIUS_CONSIDERED),
+		.y = (y - RADIUS_CONSIDERED + ysize) % ysize,
+	};
+	Position neighbors_bottom_right = {
+		.x = (x + RADIUS_CONSIDERED) >= xsize ? xsize - 1 : x + RADIUS_CONSIDERED,
+		.y = (y + RADIUS_CONSIDERED) % ysize,
+	};
+
+	ui width_considered =
+		neighbors_bottom_right.x - neighbors_top_left.x + 1;
+	ui height_considered =
+		(neighbors_bottom_right.y - neighbors_top_left.y + 1 + ysize) % ysize;
+
+	for (int i = 0; i < height_considered * width_considered; i += 1)
+	{
+		int nx = neighbors_top_left.x + (i % width_considered);
+		int ny = (neighbors_top_left.y + (i / width_considered)) % ysize;
+
+		break;
+
+		if (is_ghost(map[ny][nx]) && !energy)
+		{
+			// If a ghost is found, try to escape it by going in the opposite direction of the last move
+			if (lastdirection == NORTH && south) d = SOUTH;
+			else if (lastdirection == EAST && west) d = WEST;
+			else if (lastdirection == SOUTH && north) d = NORTH;
+			else if (lastdirection == WEST && east) d = EAST;
+			else
+			{
+				// If the opposite direction is not valid, try to find an energizer
+				d = rand() % 4;
+
+				if (!is_valid_direction(d, north, east, south, west))
+				{
+					// If the random direction is not valid, choose a valid direction
+					if (north) d = NORTH;
+					else if (east) d = EAST;
+					else if (south) d = SOUTH;
+					else if (west) d = WEST;
+				}
+			}
+
+			// return the chosen direction immediately
+			return d;
+		}
+	}
+
 	// Backtracking method to find the path to the nearest energizer or dot
 	visited = (bool **)create_matrix(ysize, xsize);
-	path = (Position *)malloc(xsize * ysize * sizeof(Position));
 
 	// Try to find the nearest object in the region around the player,
 	// in a snail pattern, starting from the player's position and expanding outwards
@@ -176,7 +248,7 @@ direction pacman(
 	direction dir = NORTH;
 	Position obj_pos = { x, y };
 
-	while (!object_found && i < xsize * ysize)
+	while (!object_found && i < BACKTRACK_MAX_LEVEL)
 	{
 		// Move arround the player in a snail pattern, checking each position for an object
 		switch (dir)
@@ -218,7 +290,7 @@ direction pacman(
 	{
 		Position start_pos = { x, y };
 
-		if (backtrack(start_pos, obj_pos, map, xsize, ysize, 5))
+		if (backtrack(start_pos, obj_pos, map, xsize, ysize, BACKTRACK_MAX_LEVEL, visited, path, &path_len))
 		{
 			// If a path was found, set the direction to the first step in the path
 			if (path_len > 1)
@@ -233,10 +305,8 @@ direction pacman(
 		}
 	}
 
-	// Free backtracking matrix
+	// Free backtracking variables
 	free_matrix((int **)(visited), ysize);
-	free(path);
-
 	path_len = 0;
 
 	// debug
@@ -302,8 +372,8 @@ int random_choice_weighted(int *weights, int size)
 		if (weights[i] < offset) offset = weights[i];
 
 	// Raise every value to be positive
-	unsigned int *positive_weights = (unsigned int *)malloc(size * sizeof(int));
-	unsigned int total = 0;
+	ui *positive_weights = (ui *)malloc(size * sizeof(int));
+	ui total = 0;
 
 	for (int i = 0; i < size; i += 1)
 	{
@@ -339,36 +409,48 @@ int apply_weight(int map_value)
 	return 0;
 }
 
-bool backtrack(Position pos, Position obj, char **map, int xsize, int ysize, int level)
+bool backtrack(Position pos, Position obj, char **map, int xsize, int ysize, int level,
+			   bool **visited, Position *path, ui *path_len)
 {
 	// Check if the level of backtracking has reached 0
 	if (level <= 0) return false; // (security case)
 
 	visited[pos.y][pos.x] = true;
-	path[path_len++] = pos;
+	path[(*path_len)++] = pos;
 
 	if (pos.x == obj.x && pos.y == obj.y)
 		return true;
 
 	for (int i = 0; i < 4; i += 1)
 	{
-		int nx = pos.x + dx[i];
-		int ny = pos.y + dy[i];
+		int nx = (pos.x + DX[i] + xsize) % xsize;
+		int ny = (pos.y + DY[i] + ysize) % ysize;
 
-		// stay inside the map
-        if (nx < 0 || nx >= xsize || ny < 0 || ny >= ysize) continue;
         // skip walls, the ghost door, and cells already on the current path
         if (map[ny][nx] == WALL || map[ny][nx] == DOOR || visited[ny][nx]) continue;
 
-		if (backtrack((Position){ nx, ny }, obj, map, xsize, ysize, level - 1))
-			return true;
+		if (backtrack(
+			(Position){ nx, ny }, obj, map, xsize, ysize,
+			level - 1, visited, path, path_len
+		)) return true;
 	}
 
 	// Go back in the backtracking
-	path_len -= 1;
+	(*path_len) -= 1;
 	visited[pos.y][pos.x] = false;
 
 	return false;
+}
+
+static Position manhattan_dist(Position a, Position b, int xsize, int ysize)
+{
+	int dist_x = abs(a.x - b.x);
+	int dist_y = abs(a.y - b.y);
+
+	return (Position){
+		.x = min(dist_x, xsize - dist_x),
+		.y = min(dist_y, ysize - dist_y)
+	};
 }
 
 // Matrix utils

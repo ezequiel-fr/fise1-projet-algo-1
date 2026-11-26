@@ -400,24 +400,32 @@ int random_choice_weighted(int *weights, int size)
 
 	// Raise every value to be positive
 	ui *positive_weights = (ui *)malloc(size * sizeof(int));
+	if (positive_weights == NULL) return -1;
+
 	ui total = 0;
 
 	for (int i = 0; i < size; i += 1)
 	{
-		positive_weights[i] = weights[i] + offset - 1;
+		positive_weights[i] = (ui)(weights[i] + offset - 1);
 		total += positive_weights[i];
 	}
 
 	// Get a random value applying weights
-	int random_value = rand() % total;
+	ui random_value = (ui)(rand() + (int)(total)) % total;
 	if (random_value == 0) random_value += 1; // avoid reaching negative/minimum values
 
 	for (int i = 0; i < size; i += 1)
 	{
-		if (random_value < positive_weights[i]) return i;
+		if (random_value < positive_weights[i])
+		{
+			free(positive_weights);
+			return i;
+		}
+
 		random_value -= positive_weights[i];
 	}
 
+	free(positive_weights);
 	return -1; // should not reach here
 }
 

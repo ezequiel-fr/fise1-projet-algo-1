@@ -1,0 +1,595 @@
+// add the needed C libraries below
+#include <stdbool.h> // boolean logic
+#include <stdlib.h>	 // rand, malloc, free, ...
+#include <stdio.h>
+
+// look at the file below for the definition of the direction type
+// .h must not be modified!
+#include "pacman_dec.h"
+#include "pacman_def.h"
+
+// put the student names below (mandatory)
+const char *student_name = "Ezequiel FRIDEL ESCALONA";
+
+// put the prototypes of your additional functions/procedures below
+// Macros
+#define print_boolean(b) printf("%s", b ? "true" : "false")
+#define ui unsigned int
+
+/* Functions from the math standard library */
+#ifndef max
+#define max(a, b) ((a) > (b) ? (a) : (b))
+#endif
+
+#ifndef min
+#define min(a, b) ((a) < (b) ? (a) : (b))
+#endif
+
+#ifndef abs
+#define abs(a) ((a) < 0 ? -(a) : (a))
+#endif
+
+// Tuning constants (macros: they are replaced at compile time, so they are not
+// variables and nothing is stored between two calls of the pacman function)
+#define DANGER_HORIZON        8 // number of future turns during which the ghosts are taken into account
+#define REVERSE_PENALTY       4	// extra cost (in moves) of a U-turn, so that pacman keeps its course
+#define ENERGY_MARGIN         2	// energy rounds kept in reserve before the ghosts become dangerous again
+#define ENERGY_DETOUR        10	// an energizer is kept for emergencies: it counts as this many moves farther
+#define UNREACHED       1000000	// "infinite" distance: the cell has not been reached
+#define UNKNOWN 	         -1	// value of a survival not computed yet
+
+// Types and structures
+typedef struct { int x, y; } Position;
+
+// Everything the searches need to know about the current turn, gathered in one
+// structure so that it can be passed as a single parameter (no global variable)
+typedef struct
+{
+	char **map;			// the map given by the game engine
+	int xsize, ysize;	// its dimensions
+	bool energy;		// is pacman in energy mode?
+	int energy_left;	// number of remaining rounds in energy mode
+	int **ghost_dist;	// danger map: number of moves the nearest ghost needs to reach each cell
+	int **memo;			// survivals already computed: memo[step][y * xsize + x]
+} Game;
+
+// Constants (never modified, so can't be considered as variables)
+static const int DX[4] = {  0, 1, 0, -1 };
+static const int DY[4] = { -1, 0, 1,  0 };
+
+// Functions
+static void directionprinter(direction d);
+
+static bool is_valid_direction(direction d, bool north, bool east, bool south, bool west);
+static bool is_ghost(char cell);
+static bool is_walkable(char cell);
+static bool is_safe(const Game *game, Position pos, int step);
+
+static Position neighbor(Position pos, int d, int xsize, int ysize);
+
+static int survival(const Game *game, Position pos, int step);
+
+static void ghost_flood(const Game *game, Position pos, int step);
+static void backtrack(const Game *game, Position pos, int step, int **dist, int *best);
+
+int random_choice_weighted(int *weights, int size);
+int apply_weight(int map_value);
+
+// Matrix utils
+int **create_matrix(int rows, int cols);
+void fill_matrix(int **matrix, int rows, int cols, int value);
+void free_matrix(int **matrix, int rows);
+
+// Print utils
+void print_int_arr(int *arr, int size);
+void print_matrix(int **matrix, int rows, int cols);
+
+// change the pacman function below to build your own player
+// your new pacman function can use as many additional functions/procedures as needed; put the code of these functions/procedures *AFTER* the pacman function
+
+/*
+ * Strategy of the player :
+ *   1. Danger map: for each cell, the number of moves the nearest ghost needs to
+ *      reach it (ghost_flood).
+ *   2. Survival: for each possible move, how many turns pacman can surely stay
+ *      alive after it, whatever the ghosts do. A move that leads into a dead
+ *      end or between two ghosts gets a low score.
+ *   3. Objective: among the moves that keep pacman alive the longest, the one
+ *      that reaches the nearest dot by a path where no ghost can wait for
+ *      pacman. The energizers are kept as emergency exits (they count as
+ *      ENERGY_DETOUR moves farther). A U-turn costs REVERSE_PENALTY extra moves,
+ *      so that pacman only turns back when it is clearly worth it.
+ */
+direction pacman(
+	char **map,					  // the map as a dynamic array of strings, ie of arrays of chars
+	int xsize,					  // number of columns of the map
+	int ysize,					  // number of lines of the map
+	int x,						  // x-position of pacman in the map
+	int y,						  // y-position of pacman in the map
+	direction lastdirection,	  // last move made by pacman (see pacman.h for the direction type; lastdirection value is -1 at the beginning of the game
+	bool energy,				  // is pacman in energy mode?
+	int remainingenergymoderounds // number of remaining rounds in energy mode, if energy mode is true
+)
+{
+	direction d = NORTH;	// the direction to return
+	Position me = { x, y }; // position of pacman
+
+	// The board is a torus: leaving it on one side brings pacman back on the
+	// opposite side, so the neighbors are computed modulo the size of the map
+	// (this also avoids reading outside of the map array on its borders).
+	Position up = neighbor(me, NORTH, xsize, ysize);
+	Position right = neighbor(me, EAST, xsize, ysize);
+	Position down = neighbor(me, SOUTH, xsize, ysize);
+	Position left = neighbor(me, WEST, xsize, ysize);
+
+	bool north = is_walkable(map[up.y][up.x]);		  // can pacman go north?
+	bool east = is_walkable(map[right.y][right.x]); // can pacman go east?
+	bool south = is_walkable(map[down.y][down.x]);  // can pacman go south?
+	bool west = is_walkable(map[left.y][left.x]);	  // can pacman go west?
+
+	// debug
+	if (DEBUG)
+	{
+		printf("Pacman can go: ");
+
+		if (north)
+		{
+			directionprinter(NORTH);
+			printf(" ");
+		}
+		if (east)
+		{
+			directionprinter(EAST);
+			printf(" ");
+		}
+		if (south)
+		{
+			directionprinter(SOUTH);
+			printf(" ");
+		}
+		if (west) directionprinter(WEST);
+
+		printf("\n");
+	}
+
+	// Default answer: the first possible direction
+	if (north) d = NORTH;
+	else if (east) d = EAST;
+	else if (south) d = SOUTH;
+	else if (west) d = WEST;
+
+	// Working matrices, allocated at each call (and freed before returning)
+	int **ghost_dist = create_matrix(ysize, xsize);					// danger map
+	int **dist = create_matrix(ysize, xsize);						// distances computed by the backtracking
+	int **memo = create_matrix(DANGER_HORIZON + 1, xsize * ysize); // one line per future turn
+
+	// Memory allocation failed
+	if (ghost_dist == NULL || dist == NULL || memo == NULL)
+	{
+		free_matrix(ghost_dist, ysize);
+		free_matrix(dist, ysize);
+		free_matrix(memo, DANGER_HORIZON + 1);
+
+		return d;
+	}
+
+	// No survival has been computed yet
+	fill_matrix(memo, DANGER_HORIZON + 1, xsize * ysize, UNKNOWN);
+
+	Game game = { map, xsize, ysize, energy, remainingenergymoderounds, ghost_dist, memo };
+
+	// 1. Danger map: every ghost spreads its distance over the cells it can
+	//    reach within DANGER_HORIZON moves; the other cells stay UNREACHED.
+	fill_matrix(ghost_dist, ysize, xsize, UNREACHED);
+
+	for (int gy = 0; gy < ysize; gy += 1)
+		for (int gx = 0; gx < xsize; gx += 1)
+			if (is_ghost(map[gy][gx])) ghost_flood(&game, (Position){ gx, gy }, 0);
+
+	// The U-turn is the opposite of the last move (none at the first turn).
+	// lastdirection is an unsigned enum: it is compared to -1 as an int.
+	int reverse = ((int)lastdirection == -1) ? -1 : ((int)lastdirection + 2) % 4;
+
+	// 2. Every possible move is evaluated; the best one so far is kept in
+	//    best_alive (turns survived), best_cost (moves to the objective) and
+	//    best_ghost (distance between the next cell and the nearest ghost).
+	bool found = false;
+	int best_alive = 0, best_cost = 0, best_ghost = 0;
+
+	for (int k = 0; k < 4; k += 1)
+	{
+		if (!is_valid_direction((direction)k, north, east, south, west)) continue;
+
+		Position next = neighbor(me, k, xsize, ysize);
+
+		// a) Survival: 0 if a ghost may already be on the next cell when pacman
+		//    arrives, otherwise the number of turns pacman can surely survive.
+		int alive = 0;
+		if (is_safe(&game, next, 1)) alive = survival(&game, next, 1);
+
+		// b) Objective: number of moves to the nearest dot or energizer when
+		//    starting with this move. Pacman's own cell is marked as already
+		//    reached so that the paths do not come back through it.
+		int cost = UNREACHED;
+		fill_matrix(dist, ysize, xsize, UNREACHED);
+		dist[y][x] = 0;
+		backtrack(&game, next, 1, dist, &cost);
+
+		// A U-turn must be clearly better to be chosen: this is what keeps
+		// pacman on its course instead of hesitating between two objectives.
+		if (k == reverse) cost += REVERSE_PENALTY;
+
+		int ghost_steps = ghost_dist[next.y][next.x];
+
+		if (DEBUG)
+		{
+			directionprinter((direction)k);
+			printf(": survival %d, cost %d, ghost at %d\n", alive, cost, ghost_steps);
+		}
+
+		// c) Comparison: surviving first, then reaching the objective quickly,
+		//    then staying as far as possible from the ghosts.
+		bool better = !found
+			|| alive > best_alive
+			|| (alive == best_alive && cost < best_cost)
+			|| (alive == best_alive && cost == best_cost && ghost_steps > best_ghost);
+
+		if (better)
+		{
+			found = true;
+			d = (direction)k;
+			best_alive = alive;
+			best_cost = cost;
+			best_ghost = ghost_steps;
+		}
+	}
+
+	// Free the working matrices
+	free_matrix(ghost_dist, ysize);
+	free_matrix(dist, ysize);
+	free_matrix(memo, DANGER_HORIZON + 1);
+
+	// debug
+	if (DEBUG)
+	{
+		printf("Next direction: ");
+		directionprinter(d);
+		printf("\n");
+	}
+
+	// answer to the game engine
+	return d;
+}
+
+// the code of your additional functions/procedures must be put below
+static void directionprinter(direction d)
+{
+	switch (d) {
+		case NORTH: printf("NORTH"); break;
+		case EAST:  printf("EAST");  break;
+		case SOUTH: printf("SOUTH"); break;
+		case WEST:  printf("WEST");  break;
+	}
+}
+
+static inline bool is_valid_direction(direction d, bool north, bool east, bool south, bool west)
+{
+	return false
+		|| (north && d == NORTH)
+		|| (east && d == EAST)
+		|| (south && d == SOUTH)
+		|| (west && d == WEST)
+	;
+}
+
+static inline bool is_ghost(char cell)
+{
+	return false
+		|| (cell == GHOST1)
+		|| (cell == GHOST2)
+		|| (cell == GHOST3)
+		|| (cell == GHOST4)
+	;
+}
+
+/*
+ * Pacman can enter any cell except a wall or the ghosts' door (entering them
+ * ends the game). A cell occupied by a ghost is walkable: whether it is
+ * dangerous is decided separately by is_safe.
+ */
+static inline bool is_walkable(char cell)
+{
+	return cell != WALL && cell != DOOR;
+}
+
+/*
+ * Neighbor of a cell in a direction, on a torus: leaving the map on one side
+ * brings back on the opposite side.
+ * Implementation: the offsets DX/DY of the direction are added, then the result
+ * is taken modulo the size of the map; the size is added first because in C
+ * the modulo of a negative number is negative (-1 % 27 == -1).
+ */
+static Position neighbor(Position pos, int d, int xsize, int ysize)
+{
+	Position next = {
+		.x = (pos.x + DX[d] + xsize) % xsize,
+		.y = (pos.y + DY[d] + ysize) % ysize,
+	};
+
+	return next;
+}
+
+/*
+ * Is it safe for pacman to be on a cell after a given number of moves?
+ * Strategy: the ghosts are assumed to play as badly as possible for pacman (they
+ * all head for the cell). A ghost needing ghost_dist moves to reach the cell can
+ * be there at any turn from ghost_dist on, so pacman must arrive STRICTLY before.
+ * Two exceptions: beyond DANGER_HORIZON moves the ghosts' future positions are
+ * too uncertain to be taken into account (the decision is recomputed at each
+ * turn anyway), and the ghosts are harmless while energy mode lasts.
+ */
+static bool is_safe(const Game *game, Position pos, int step)
+{
+	// Too far in the future: no constraint
+	if (step > DANGER_HORIZON) return true;
+
+	// Energy mode still active when pacman gets there (with a safety margin,
+	// because the ghosts become dangerous again as soon as it ends)
+	if (game->energy && step + ENERGY_MARGIN < game->energy_left) return true;
+
+	// Pacman must get there before the nearest ghost
+	return game->ghost_dist[pos.y][pos.x] > step;
+}
+
+/*
+ * Danger map: distance (in moves) from the ghost standing on the start cell to
+ * every cell it can reach within DANGER_HORIZON moves.
+ * Strategy: recursive flood fill. Each cell receives the smallest number of
+ * moves found to reach it; a branch is abandoned (backtracking) as soon as it
+ * reaches a cell already known to be closer to a ghost, since it cannot improve
+ * anything from there. Calling it for each ghost gives the distance to the
+ * NEAREST ghost, because a cell only keeps its smallest value.
+ */
+static void ghost_flood(const Game *game, Position pos, int step)
+{
+	// The ghosts cannot cross walls (unlike pacman, they can cross their door)
+	if (game->map[pos.y][pos.x] == WALL) return;
+
+	// A ghost already reaches this cell in fewer (or as many) moves: going on
+	// would only give larger distances
+	if (game->ghost_dist[pos.y][pos.x] <= step) return;
+
+	game->ghost_dist[pos.y][pos.x] = step;
+
+	// Beyond the horizon the exact distance is useless (see is_safe)
+	if (step >= DANGER_HORIZON) return;
+
+	// Spread to the four neighbors, one move further
+	for (int d = 0; d < 4; d += 1)
+		ghost_flood(game, neighbor(pos, d, game->xsize, game->ysize), step + 1);
+}
+
+/*
+ * Survival: how many turns (at most DANGER_HORIZON) can pacman surely stay alive
+ * once it is on cell pos after step moves?
+ * Strategy: backtracking over all the sequences of moves pacman could play
+ * (going back on its steps included, since pacman must move at every turn). A
+ * move is only tried if it is safe at the time pacman would make it. The answer
+ * is the length of the longest safe sequence found: a dead end or a corridor
+ * closed by ghosts on both sides gives a short sequence, an open area gives
+ * DANGER_HORIZON. The search stops as soon as DANGER_HORIZON is reached.
+ * Eating an energizer makes the ghosts harmless: reaching one safely is a way
+ * out as good as reaching the horizon.
+ * The result only depends on the cell and on the turn, so it is stored in
+ * game->memo: the same situation, reached by different sequences of moves, is
+ * only explored once (without it, the number of sequences grows exponentially
+ * with DANGER_HORIZON).
+ */
+static int survival(const Game *game, Position pos, int step)
+{
+	// Pacman survives until the horizon, or gets energy: it is enough
+	if (step >= DANGER_HORIZON) return DANGER_HORIZON;
+	if (game->map[pos.y][pos.x] == ENERGY) return DANGER_HORIZON;
+
+	// Already computed for this cell at this turn
+	int *known = &game->memo[step][pos.y * game->xsize + pos.x];
+	if (*known != UNKNOWN) return *known;
+
+	// Pacman is alive on this cell, so it survives at least until this turn
+	int best = step;
+
+	// Try the four moves, until one of them reaches the horizon
+	for (int d = 0; d < 4 && best < DANGER_HORIZON; d += 1)
+	{
+		Position next = neighbor(pos, d, game->xsize, game->ysize);
+
+		// Impossible or dangerous move: this branch is abandoned
+		if (!is_walkable(game->map[next.y][next.x])) continue;
+		if (!is_safe(game, next, step + 1)) continue;
+
+		// Keep the longest survival among all the moves (computed once: the
+		// max macro would evaluate its arguments twice)
+		int reached = survival(game, next, step + 1);
+		best = max(best, reached);
+	}
+
+	*known = best;
+	return best;
+}
+
+/*
+ * Nearest objective: smallest number of moves to reach a dot from the cell pos
+ * (reached after step moves), along a path that never enters a cell where a
+ * ghost could be waiting for pacman. An energizer also is an objective, but
+ * ENERGY_DETOUR moves farther than it really is: pacman only goes for it when no
+ * dot is much nearer, and otherwise keeps it as a way out (see survival). The
+ * result is written in *best (unchanged if no objective is reachable).
+ * Strategy: backtracking with pruning. Each path is extended in the four
+ * directions, and abandoned (going back to the previous cell) when:
+ *   - the next cell is a wall, the door, or not safe when pacman gets there;
+ *   - this cell has already been reached by a path at least as short (dist):
+ *     continuing could only give longer paths than the ones already explored;
+ *   - the path is already as long as the best objective found (*best): it
+ *     cannot give a nearer objective (branch and bound).
+ * Unlike a search that stops at the first path found, this keeps the SHORTEST
+ * one, so the chosen direction does not change from one turn to the next.
+ */
+static void backtrack(const Game *game, Position pos, int step, int **dist, int *best)
+{
+	// Walls and the ghosts' door cannot be crossed
+	if (!is_walkable(game->map[pos.y][pos.x])) return;
+
+	// Branch and bound: an objective at most this far has already been found
+	if (step >= *best) return;
+
+	// This cell has already been reached by a path at least as short
+	if (dist[pos.y][pos.x] <= step) return;
+
+	// A ghost could be on this cell when pacman gets there
+	if (!is_safe(game, pos, step)) return;
+
+	dist[pos.y][pos.x] = step;
+
+	char cell = game->map[pos.y][pos.x];
+
+	// A dot is reached: it is the nearest objective found so far (step < *best)
+	if (cell == VIRGIN_PATH)
+	{
+		*best = step;
+		return;
+	}
+
+	// An energizer is kept for emergencies: it counts as an objective ENERGY_DETOUR
+	// moves farther, and the search goes on, since a dot may still be nearer
+	if (cell == ENERGY) *best = min(*best, step + ENERGY_DETOUR);
+
+	// Otherwise, extend the path in the four directions
+	for (int d = 0; d < 4; d += 1)
+		backtrack(game, neighbor(pos, d, game->xsize, game->ysize), step + 1, dist, best);
+}
+
+int random_choice_weighted(int *weights, int size)
+{
+	// Get the offset (minimum) to use, in order to compute with positive values only
+	int offset = weights[0];
+
+	for (int i = 1; i < size; i += 1)
+		if (weights[i] < offset) offset = weights[i];
+
+	// Raise every value to be positive
+	ui *positive_weights = (ui *)malloc(size * sizeof(int));
+	ui total = 0;
+
+	for (int i = 0; i < size; i += 1)
+	{
+		positive_weights[i] = weights[i] + offset - 1;
+		total += positive_weights[i];
+	}
+
+	// Get a random value applying weights
+	int random_value = rand() % total;
+	if (random_value == 0) random_value += 1; // avoid reaching negative/minimum values
+
+	for (int i = 0; i < size; i += 1)
+	{
+		if (random_value < positive_weights[i]) return i;
+		random_value -= positive_weights[i];
+	}
+
+	return -1; // should not reach here
+}
+
+int apply_weight(int map_value)
+{
+	if (map_value == VIRGIN_PATH) return 5;
+	if (map_value == ENERGY) return 3;
+	if (map_value == PATH) return 1;
+
+	if (map_value == GHOST1
+		|| map_value == GHOST2
+		|| map_value == GHOST3
+		|| map_value == GHOST4
+	) return -1;
+
+	return 0;
+}
+
+// Matrix utils
+
+/*
+ * Allocates a rows x cols matrix of integers set to 0, line by line.
+ * Returns NULL if an allocation fails (after freeing what was allocated).
+ */
+int **create_matrix(int rows, int cols)
+{
+	int **matrix = (int **)malloc(rows * sizeof(int *));
+	if (matrix == NULL) return NULL;
+
+	for (int i = 0; i < rows; i += 1)
+	{
+		matrix[i] = (int *)calloc(cols, sizeof(int));
+
+		// Allocation failure: free the lines already allocated
+		if (matrix[i] == NULL)
+		{
+			free_matrix(matrix, i);
+			return NULL;
+		}
+	}
+
+	return matrix;
+}
+
+// Sets every cell of a rows x cols matrix to value
+void fill_matrix(int **matrix, int rows, int cols, int value)
+{
+	for (int i = 0; i < rows; i += 1)
+		for (int j = 0; j < cols; j += 1)
+			matrix[i][j] = value;
+}
+
+// Frees a matrix allocated by create_matrix (does nothing for NULL)
+void free_matrix(int **matrix, int rows)
+{
+	if (matrix == NULL) return;
+
+	for (int i = 0; i < rows; i += 1) free(matrix[i]);
+	free(matrix);
+}
+
+// Print utils
+void print_int_arr(int *arr, int size)
+{
+	printf("[");
+
+	for (int i = 0; i < size;)
+	{
+		printf("%d", arr[i]);
+		if (++i != size) printf(", ");
+	}
+
+	printf("]\n");
+}
+
+void print_matrix(int **matrix, int rows, int cols)
+{
+	printf("[\n");
+
+	for (int i = 0; i < rows; i += 1)
+	{
+		printf("  [");
+
+		for (int j = 0; j < cols; j += 1)
+		{
+			printf("%d", matrix[i][j]);
+			if (j < cols - 1) printf(", ");
+		}
+
+		printf("]");
+
+		if (i < rows - 1) printf(",");
+		printf("\n");
+	}
+
+	printf("]\n");
+}

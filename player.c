@@ -177,7 +177,8 @@ direction pacman(
 
 	for (int gy = 0; gy < ysize; gy += 1)
 		for (int gx = 0; gx < xsize; gx += 1)
-			if (is_ghost(map[gy][gx])) ghost_flood(&game, (Position){ gx, gy }, 0);
+			if (is_ghost(map[gy][gx]) && !energy)
+				ghost_flood(&game, (Position){ gx, gy }, 0);
 
 	// Define U-turn as the opposite last direction
 	int reverse = ((int)(lastdirection) == -1) ? -1 : ((int)(lastdirection) + 2) % 4;

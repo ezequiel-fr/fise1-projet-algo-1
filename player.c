@@ -1,6 +1,6 @@
 // add the needed C libraries below
 #include <stdbool.h> // boolean logic
-#include <stdlib.h>	 // rand, malloc, free, ...
+#include <stdlib.h>	 // malloc, free, ...
 #include <stdio.h>
 
 // look at the file below for the definition of the direction type
@@ -284,7 +284,6 @@ static inline bool is_walkable(char cell)
  */
 static Position neighbor(Position pos, int d, int xsize, int ysize)
 {
-	// Use the fact that the map is a torus
 	Position next = {
 		.x = (pos.x + DX[d] + xsize) % xsize,
 		.y = (pos.y + DY[d] + ysize) % ysize,

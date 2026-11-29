@@ -30,7 +30,7 @@ const char *student_name = "Ezequiel FRIDEL ESCALONA";
 #endif
 
 // Tuning constants
-#define DANGER_HORIZON        8 // number of future turns during which the ghosts are taken into account
+#define DANGER_HORIZON        9 // number of future turns during which the ghosts are taken into account
 #define REVERSE_PENALTY       4	// extra cost (in moves) of a U-turn, so that pacman keeps its course
 #define ENERGY_MARGIN         2	// energy rounds kept in reserve before the ghosts become dangerous again
 #define ENERGY_DETOUR        10	// an energizer is kept for emergencies: it counts as this many moves farther
@@ -38,6 +38,7 @@ const char *student_name = "Ezequiel FRIDEL ESCALONA";
 #define UNKNOWN 	         -1	// value of a survival not computed yet
 
 /* Constants (never modified, so can't be considered as global variables) */
+// Chosen order: NORTH, EAST, SOUTH, WEST
 static const int DX[4] = {  0, 1, 0, -1 };
 static const int DY[4] = { -1, 0, 1,  0 };
 
@@ -96,7 +97,7 @@ direction pacman(
 	int ysize,					  // number of lines of the map
 	int x,						  // x-position of pacman in the map
 	int y,						  // y-position of pacman in the map
-	direction lastdirection,	  // last move made by pacman (see pacman.h for the direction type; lastdirection value is -1 at the beginning of the game
+	direction lastdirection,	  // last move made by pacman (see pacman.h for the direction type; lastdirection value is -1 at the beginning of the game)
 	bool energy,				  // is pacman in energy mode?
 	int remainingenergymoderounds // number of remaining rounds in energy mode, if energy mode is true
 )
@@ -114,27 +115,15 @@ direction pacman(
 	bool south = is_walkable(map[down.y][down.x]);  // can pacman go south?
 	bool west = is_walkable(map[left.y][left.x]);	// can pacman go west?
 
-	// debug
+	// Show the possible directions in debug mode
 	if (DEBUG)
 	{
 		printf("Pacman can go: ");
 
-		if (north)
-		{
-			directionprinter(NORTH);
-			printf(" ");
-		}
-		if (east)
-		{
-			directionprinter(EAST);
-			printf(" ");
-		}
-		if (south)
-		{
-			directionprinter(SOUTH);
-			printf(" ");
-		}
-		if (west) directionprinter(WEST);
+		if (north) directionprinter(NORTH);
+		if (east)  directionprinter(EAST);
+		if (south) directionprinter(SOUTH);
+		if (west)  directionprinter(WEST);
 
 		printf("\n");
 	}
@@ -160,7 +149,7 @@ direction pacman(
 		return d;
 	}
 
-	// No survival has been computed yet
+	// No survival has been computed yet (fill the memo with UNKNOWN)
 	fill_matrix(memo, DANGER_HORIZON + 1, xsize * ysize, UNKNOWN);
 
 	Game game = { map, xsize, ysize, energy, remainingenergymoderounds, ghost_dist, memo };
@@ -209,9 +198,13 @@ direction pacman(
 
 		// c) Comparison
 		bool better = false
+			// first direction is always retained
 			|| !found
+			// priority is given to survival
 			|| alive > best_alive
+			// then, to the shortest path to a dot
 			|| (alive == best_alive && cost < best_cost)
+			// finally, to avoid the nearest ghost
 			|| (alive == best_alive && cost == best_cost && ghost_steps > best_ghost);
 
 		if (better)
@@ -246,13 +239,14 @@ direction pacman(
 static void directionprinter(direction d)
 {
 	switch (d) {
-		case NORTH: printf("NORTH"); break;
-		case EAST:  printf("EAST");  break;
-		case SOUTH: printf("SOUTH"); break;
-		case WEST:  printf("WEST");  break;
+		case NORTH: printf("NORTH "); break;
+		case EAST:  printf("EAST ");  break;
+		case SOUTH: printf("SOUTH "); break;
+		case WEST:  printf("WEST ");  break;
 	}
 }
 
+/** @brief Check if a direction is valid given the available directions. */
 static inline bool is_valid_direction(direction d, bool north, bool east, bool south, bool west)
 {
 	return false
@@ -263,6 +257,7 @@ static inline bool is_valid_direction(direction d, bool north, bool east, bool s
 	;
 }
 
+/** @brief Check if a cell is a ghost. */
 static inline bool is_ghost(char cell)
 {
 	return false
@@ -273,14 +268,15 @@ static inline bool is_ghost(char cell)
 	;
 }
 
+/** @brief Check if a cell is walkable. */
 static inline bool is_walkable(char cell)
 {
 	return cell != WALL && cell != DOOR;
 }
 
-/*
- * Neighbor of a cell in a direction, on a torus: leaving the map on one side
- * brings back on the opposite side.
+/**
+ * @brief Neighbor of a cell in a direction, on a torus: leaving the map on one
+ * side brings back on the opposite side.
  */
 static Position neighbor(Position pos, int d, int xsize, int ysize)
 {
@@ -292,6 +288,7 @@ static Position neighbor(Position pos, int d, int xsize, int ysize)
 	return next;
 }
 
+/** @brief Check if a position is safe from the ghosts. */
 static bool is_safe(const Game *game, Position pos, int step)
 {
 	// Too far in the future: no constraint
@@ -302,10 +299,7 @@ static bool is_safe(const Game *game, Position pos, int step)
 	return game->ghost_dist[pos.y][pos.x] > step;
 }
 
-/*
- * Danger map: distance (in moves) from the ghost standing on the start cell to
- * every cell it can reach within DANGER_HORIZON moves.
- */
+/** @brief Flood fill to compute the danger map. */
 static void ghost_flood(const Game *game, Position pos, int step)
 {
 	// The ghosts cannot cross walls (unlike pacman, they can cross their door)
@@ -325,9 +319,9 @@ static void ghost_flood(const Game *game, Position pos, int step)
 		ghost_flood(game, neighbor(pos, d, game->xsize, game->ysize), step + 1);
 }
 
-/*
- * Survival: how many turns (at most DANGER_HORIZON) can pacman surely stay alive
- * once it is on cell pos after step moves?
+/**
+ * @brief Survival: how many turns (at most DANGER_HORIZON) can pacman surely
+ * stay alive once it is on cell pos after step moves?
  */
 static int survival(const Game *game, Position pos, int step)
 {
@@ -358,6 +352,11 @@ static int survival(const Game *game, Position pos, int step)
 	return best;
 }
 
+/**
+ * @brief Backtracking: find the shortest path from pos to a dot, without
+ * crossing a cell where a ghost could be when pacman gets there. The path
+ * length is returned in best.
+ */
 static void backtrack(const Game *game, Position pos, int step, int **dist, int *best)
 {
 	if (!is_walkable(game->map[pos.y][pos.x])) return;

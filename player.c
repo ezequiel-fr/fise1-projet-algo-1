@@ -12,11 +12,11 @@
 const char *student_name = "Ezequiel FRIDEL ESCALONA";
 
 // put the prototypes of your additional functions/procedures below
-// Macros
+/* Macros */
 #define print_boolean(b) printf("%s", b ? "true" : "false")
 #define ui unsigned int
 
-/* Functions from the math standard library */
+// Functions from the math standard library
 #ifndef max
 #define max(a, b) a > b ? a : b
 #endif
@@ -37,15 +37,15 @@ const char *student_name = "Ezequiel FRIDEL ESCALONA";
 #define UNREACHED       1000000	// "infinite" distance: the cell has not been reached
 #define UNKNOWN 	         -1	// value of a survival not computed yet
 
-// Constants (never modified, so can't be considered as variables)
+/* Constants (never modified, so can't be considered as global variables) */
 static const int DX[4] = {  0, 1, 0, -1 };
 static const int DY[4] = { -1, 0, 1,  0 };
 
-// Types and structures
+/* Types and structures */
 typedef struct { int x, y; } Position;
 
 // Everything the searches need to know about the current turn, gathered in one
-// structure so that it can be passed as a single parameter (no global variable)
+// structure so that it can be passed as a single parameter
 typedef struct
 {
 	char **map;			// the map given by the game engine
@@ -56,7 +56,7 @@ typedef struct
 	int **memo;			// survivals already computed: memo[step][y * xsize + x]
 } Game;
 
-// Functions
+/* Functions */
 static void directionprinter(direction d);
 
 static bool is_valid_direction(direction d, bool north, bool east, bool south, bool west);
@@ -71,17 +71,10 @@ static int survival(const Game *game, Position pos, int step);
 static void ghost_flood(const Game *game, Position pos, int step);
 static void backtrack(const Game *game, Position pos, int step, int **dist, int *best);
 
-int random_choice_weighted(int *weights, int size);
-int apply_weight(int map_value);
-
 // Matrix utils
 int **create_matrix(int rows, int cols);
 void fill_matrix(int **matrix, int rows, int cols, int value);
 void free_matrix(int **matrix, int rows);
-
-// Print utils
-void print_int_arr(int *arr, int size);
-void print_matrix(int **matrix, int rows, int cols);
 
 // change the pacman function below to build your own player
 // your new pacman function can use as many additional functions/procedures as needed; put the code of these functions/procedures *AFTER* the pacman function
@@ -291,6 +284,7 @@ static inline bool is_walkable(char cell)
  */
 static Position neighbor(Position pos, int d, int xsize, int ysize)
 {
+	// Use the fact that the map is a torus
 	Position next = {
 		.x = (pos.x + DX[d] + xsize) % xsize,
 		.y = (pos.y + DY[d] + ysize) % ysize,
@@ -391,60 +385,6 @@ static void backtrack(const Game *game, Position pos, int step, int **dist, int 
 		backtrack(game, neighbor(pos, d, game->xsize, game->ysize), step + 1, dist, best);
 }
 
-int random_choice_weighted(int *weights, int size)
-{
-	// Get the offset (minimum) to use, in order to compute with positive values only
-	int offset = weights[0];
-
-	for (int i = 1; i < size; i += 1)
-		if (weights[i] < offset) offset = weights[i];
-
-	// Raise every value to be positive
-	ui *positive_weights = (ui *)malloc(size * sizeof(int));
-	if (positive_weights == NULL) return -1;
-
-	ui total = 0;
-
-	for (int i = 0; i < size; i += 1)
-	{
-		positive_weights[i] = (ui)(weights[i] + offset - 1);
-		total += positive_weights[i];
-	}
-
-	// Get a random value applying weights
-	ui random_value = (ui)(rand() + (int)(total)) % total;
-	if (random_value == 0) random_value += 1; // avoid reaching negative/minimum values
-
-	for (int i = 0; i < size; i += 1)
-	{
-		if (random_value < positive_weights[i])
-		{
-			free(positive_weights);
-			return i;
-		}
-
-		random_value -= positive_weights[i];
-	}
-
-	free(positive_weights);
-	return -1; // should not reach here
-}
-
-int apply_weight(int map_value)
-{
-	if (map_value == VIRGIN_PATH) return 5;
-	if (map_value == ENERGY) return 3;
-	if (map_value == PATH) return 1;
-
-	if (map_value == GHOST1
-		|| map_value == GHOST2
-		|| map_value == GHOST3
-		|| map_value == GHOST4
-	) return -1;
-
-	return 0;
-}
-
 // Matrix utils
 int **create_matrix(int rows, int cols)
 {
@@ -477,43 +417,8 @@ void free_matrix(int **matrix, int rows)
 {
 	if (matrix == NULL) return;
 
-	for (int i = 0; i < rows; i += 1) free(matrix[i]);
-	free(matrix);
-}
-
-// Print utils
-void print_int_arr(int *arr, int size)
-{
-	printf("[");
-
-	for (int i = 0; i < size;)
-	{
-		printf("%d", arr[i]);
-		if (++i != size) printf(", ");
-	}
-
-	printf("]\n");
-}
-
-void print_matrix(int **matrix, int rows, int cols)
-{
-	printf("[\n");
-
 	for (int i = 0; i < rows; i += 1)
-	{
-		printf("  [");
+		if (matrix[i] != NULL) free(matrix[i]);
 
-		for (int j = 0; j < cols; j += 1)
-		{
-			printf("%d", matrix[i][j]);
-			if (j < cols - 1) printf(", ");
-		}
-
-		printf("]");
-
-		if (i < rows - 1) printf(",");
-		printf("\n");
-	}
-
-	printf("]\n");
+	free(matrix);
 }
